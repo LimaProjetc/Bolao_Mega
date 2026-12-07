@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>🍀 Bolão DPSP · Mega-Sena</title>
+    <link rel="stylesheet" href="CSS/style.css" />
+  </head>
+  <body>
+    <main>
+      <h1>🍀 Bolão DPSP · Mega-Sena</h1>
+      <p class="sub">
+        Informe as 6 dezenas sorteadas e veja acertos, ranking e ganhadores de Quadra, Quina e Sena.
+        Tudo é salvo automaticamente neste navegador.
+      </p>
+
+      <section class="card">
+        <h2>Números sorteados</h2>
+        <div class="row" style="margin-bottom: 10px">
+          <input
+            id="conc"
+            placeholder="Concurso / data (opcional)"
+            oninput="
+              S.conc = this.value;
+              save();
+            "
+            style="flex: 1; min-width: 180px"
+          />
+        </div>
+        <div class="row" id="draw"></div>
+        <div class="row" style="margin-top: 10px">
+          <button class="b" onclick="rnd()">🎲 Sortear (teste)</button
+          ><button class="b" onclick="clr()">Limpar</button><span class="mu" id="st"></span>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Prêmios</h2>
+        <div class="pzs" id="prizes"></div>
+      </section>
+
+      <section class="card">
+        <div class="row" style="justify-content: space-between; margin-bottom: 6px">
+          <h2 style="margin: 0">
+            Resultado por participante <span class="mu">· clique para ver os jogos</span>
+          </h2>
+          <input
+            id="flt"
+            type="search"
+            placeholder="🔍 Filtrar participante"
+            aria-label="Filtrar participante"
+            oninput="renderResults()"
+            style="min-width: 170px"
+          />
+        </div>
+        <div class="mu" id="fsum" style="margin-bottom: 6px"></div>
+        <div class="mu leg" style="margin-bottom: 8px">
+          Acertos: <i class="h h0">0</i><i class="h h2">2</i><i class="h h3">3</i
+          ><i class="h h4">4</i><i class="h h5">5</i><i class="h h6">6</i>
+        </div>
+        <div id="res"></div>
+      </section>
+
+      <section class="card">
+        <h2>Estatísticas</h2>
+        <div class="stats" id="stats"></div>
+        <div class="mu" style="margin-bottom: 4px">Dezenas mais apostadas</div>
+        <div class="top" id="top"></div>
+        <div id="rep" class="mu" style="margin-top: 10px"></div>
+      </section>
+
+      <section class="card">
+        <h2>Valores das apostas</h2>
+        <p class="mu" style="margin-top: 0">
+          Informe o valor atual de cada tipo de jogo. O programa multiplica pela quantidade de jogos
+          de cada tipo e soma o total.
+        </p>
+        <div class="row" style="margin-bottom: 10px">
+          <label class="ck"
+            >Jogo de 6 dezenas (R$)
+            <input
+              id="base"
+              inputmode="decimal"
+              style="width: 90px"
+              oninput="
+                S.base = this.value;
+                save();
+              " /></label
+          ><button class="b" onclick="autoPr()">Calcular os demais automaticamente</button>
+        </div>
+        <div id="prg" class="prg"></div>
+        <div id="cost" style="margin-top: 12px"></div>
+      </section>
+
+      <section class="card">
+        <h2>Participantes e jogos</h2>
+        <div class="row" style="margin-bottom: 10px">
+          <input
+            id="newn"
+            placeholder="Nome do novo participante"
+            style="flex: 1; min-width: 180px"
+          /><button class="b p" onclick="add()">Adicionar</button>
+        </div>
+        <div id="parts"></div>
+      </section>
+
+      <section class="card">
+        <h2>Backup</h2>
+        <p class="mu" style="margin-top: 0">
+          Gere o texto, guarde onde quiser e cole aqui para restaurar em outro navegador ou
+          computador.
+        </p>
+        <textarea
+          id="bkt"
+          rows="4"
+          placeholder="Cole aqui o texto do backup para restaurar"
+        ></textarea>
+        <div class="row" style="margin-top: 8px">
+          <button class="b" onclick="bk()">Gerar backup</button
+          ><button class="b" onclick="rs()">Restaurar do texto</button
+          >          <button class="b" id="bo" onclick="arm('o', this, orig, 'Restaurar dados iniciais')">
+            Restaurar dados iniciais
+          </button>
+        </div>
+        <div class="mu" id="msg" style="margin-top: 6px"></div>
+      </section>
+    </main>
+    <footer class="footer">
+      Criado por
+      <a
+        href="https://www.linkedin.com/in/helber-de-souza-lima-b65ab86a/"
+        target="_blank"
+        rel="noopener noreferrer"
+        >Helber Lima</a
+      >
+    </footer>
+    <script src="JS/app.js"></script>
+  </body>
+</html>
