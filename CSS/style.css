@@ -489,3 +489,47 @@ select:disabled {
   background: var(--er);
   color: #fff;
 }
+
+/* ---------- Senha com botão de olho e lista de contas ---------- */
+.pw {
+  position: relative;
+}
+.pw input {
+  width: 100%;
+  padding-right: 46px;
+}
+.peek {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--mu);
+  cursor: pointer;
+}
+.peek:hover {
+  color: var(--tx);
+}
+.peek:focus-visible {
+  outline: 2px solid var(--ac);
+  outline-offset: 1px;
+}
+.urow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--bd);
+}
+.urow .uinfo {
+  flex: 1;
+  min-width: 180px;
+  overflow-wrap: anywhere;
+}

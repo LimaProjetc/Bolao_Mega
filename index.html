@@ -43,15 +43,26 @@
             >E-mail
             <input id="aemail" type="email" autocomplete="email" inputmode="email" required
           /></label>
-          <label class="f"
-            >Senha
-            <input
-              id="apass"
-              type="password"
-              autocomplete="current-password"
-              minlength="6"
-              required
-          /></label>
+          <div class="f">
+            <label for="apass">Senha</label>
+            <div class="pw">
+              <input
+                id="apass"
+                type="password"
+                autocomplete="current-password"
+                minlength="6"
+                required
+              />
+              <button
+                type="button"
+                id="apeek"
+                class="peek"
+                aria-label="Mostrar senha"
+                aria-pressed="false"
+                title="Mostrar senha"
+              ></button>
+            </div>
+          </div>
           <button class="b p" id="asubmit" style="width: 100%">Entrar</button>
           <div class="row" style="justify-content: space-between; margin-top: 6px">
             <button type="button" class="link" id="aforgot">Esqueci minha senha</button>
@@ -66,6 +77,14 @@
         >
         <button class="b" id="logout" type="button">Sair</button>
       </div>
+
+      <section id="pending" class="card" hidden>
+        <h2>Conta aguardando aprovação</h2>
+        <p class="mu" id="pendtxt" style="margin: 0">
+          Sua conta foi criada. Assim que o organizador aprovar, o bolão aparece aqui sozinho, sem
+          precisar recarregar a página.
+        </p>
+      </section>
 
       <div id="app" hidden>
         <section class="card">
@@ -86,6 +105,19 @@
               editar os próprios jogos)</label
             >
           </div>
+        </section>
+
+        <section id="usersec" class="card" data-only="admin" hidden>
+          <details id="usersdet">
+            <summary style="cursor: pointer">
+              <b>Contas</b> <span id="pendcount" class="badge"></span>
+            </summary>
+            <p class="mu" style="margin: 8px 0">
+              Quem cria conta só vê o bolão depois que você aprovar. "Bloquear" tira o acesso de
+              novo (os jogos dessa pessoa continuam salvos, mas ela não consegue mais editar).
+            </p>
+            <div id="userlist"></div>
+          </details>
         </section>
 
         <section id="empty" class="card" hidden>

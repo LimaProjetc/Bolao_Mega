@@ -80,6 +80,12 @@ let dayTimer = null;
 let dayDirty = false;
 let pendingParts = false;
 let inflight = 0;
+let approved = false; // conta aprovada pelo organizador
+let signupName = ''; // nome digitado no cadastro (o perfil ainda não chegou no onAuthStateChanged)
+let unsubProfile = null;
+let unsubUsers = null;
+let usersList = [];
+let lastPend = 0;
 const partTimers = new Map(); // id -> timer de gravação (existe = edição local ainda não enviada)
 
 const price = (N) => pn(S.pr && S.pr[N]);
@@ -302,11 +308,14 @@ function renderShell() {
   $('#setup').hidden = configured;
   $('#auth').hidden = !configured || logged;
   $('#bar').hidden = !logged;
-  $('#app').hidden = !logged;
+  const inApp = logged && (isAdmin || approved);
+  $('#app').hidden = !inApp;
+  $('#pending').hidden = !(logged && !inApp);
   if (!logged) return;
   $('#who').textContent = user.displayName || user.email || '';
   $('#role').hidden = !isAdmin;
   document.querySelectorAll('[data-only="admin"]').forEach((el) => (el.hidden = !isAdmin));
+  if (!inApp) return;
 
   if ($('#datesel').value !== dia) $('#datesel').value = isIso(dia) ? dia : '';
   $('#datelist').innerHTML =
@@ -323,6 +332,7 @@ function renderShell() {
   st.textContent = S.aberto ? 'Apostas abertas' : 'Apostas encerradas';
   st.className = 'badge ' + (S.aberto ? 'on' : 'off');
   $('#aberto').checked = !!S.aberto;
+  $('#aberto').closest('.row').hidden = !(isAdmin && ready);
 
   $('#sections').hidden = !ready;
   $('#empty').hidden = ready;
@@ -373,6 +383,21 @@ function setMode(m) {
   $('#asubmit').textContent = m === 'login' ? 'Entrar' : 'Criar conta';
   $('#apass').autocomplete = m === 'login' ? 'current-password' : 'new-password';
   $('#aerr').textContent = '';
+  showPass(false);
+}
+/* Mostrar/ocultar senha */
+const EYE =
+  '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7S1 12 1 12z"/><circle cx="12" cy="12" r="3"/></svg>';
+const EYE_OFF =
+  '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.9 10.9 0 0 1 12 19C5 19 1 12 1 12a18.5 18.5 0 0 1 5.06-5.94M9.9 4.24A9.1 9.1 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19M14.12 14.12a3 3 0 1 1-4.24-4.24"/><path d="M1 1l22 22"/></svg>';
+function showPass(on) {
+  const i = $('#apass'),
+    b = $('#apeek');
+  i.type = on ? 'text' : 'password';
+  b.innerHTML = on ? EYE_OFF : EYE;
+  b.setAttribute('aria-pressed', String(on));
+  b.setAttribute('aria-label', on ? 'Ocultar senha' : 'Mostrar senha');
+  b.title = on ? 'Ocultar senha' : 'Mostrar senha';
 }
 async function submitAuth(ev) {
   ev.preventDefault();
@@ -394,11 +419,13 @@ async function submitAuth(ev) {
     if (mode === 'login') {
       await signInWithEmailAndPassword(auth, email, pass);
     } else {
+      signupName = name;
       const cred = await createUserWithEmailAndPassword(auth, email, pass);
       await updateProfile(cred.user, { displayName: name });
       renderShell();
     }
     $('#apass').value = '';
+    showPass(false);
   } catch (e) {
     $('#aerr').textContent = erroMsg(e);
   } finally {
@@ -418,6 +445,85 @@ async function forgot() {
   } catch (e) {
     $('#aerr').textContent = erroMsg(e);
   }
+}
+
+/* ---------- Aprovação de contas ---------- */
+/* Cada conta nova cria usuarios/{uid} com aprovado=false; só o organizador aprova. */
+async function watchProfile(u) {
+  const ref = doc(db, 'usuarios', u.uid);
+  try {
+    if (!(await getDoc(ref)).exists()) {
+      await setDoc(ref, {
+        nome: String(u.displayName || signupName || '').slice(0, 60),
+        email: u.email || '',
+        aprovado: false,
+        criadoEm: serverTimestamp(),
+      });
+    }
+  } catch (e) {
+    onSnapErr(e);
+  }
+  if (!user || user.uid !== u.uid) return;
+  unsubProfile = onSnapshot(
+    ref,
+    (snap) => {
+      if (!user || user.uid !== u.uid) return;
+      const ok = snap.exists() && snap.data().aprovado === true;
+      if (ok && !approved) {
+        approved = true;
+        enterApp();
+      } else if (!ok && approved) {
+        approved = false;
+        teardown();
+        S = blank();
+        renderAll();
+      } else {
+        renderShell();
+      }
+    },
+    onSnapErr
+  );
+}
+async function enterApp() {
+  renderShell();
+  await loadDates();
+  openDate(pickDate());
+}
+function watchUsers() {
+  unsubUsers = onSnapshot(
+    collection(db, 'usuarios'),
+    (snap) => {
+      usersList = snap.docs.map((d) => {
+        const x = d.data();
+        return { id: d.id, nome: String(x.nome || ''), email: String(x.email || ''), aprovado: x.aprovado === true };
+      });
+      renderUsers();
+    },
+    onSnapErr
+  );
+}
+function renderUsers() {
+  if (!isAdmin || !user) return;
+  const list = usersList
+    .filter((u) => u.id !== user.uid)
+    .sort((a, b) => a.aprovado - b.aprovado || a.nome.localeCompare(b.nome, 'pt'));
+  const pend = list.filter((u) => !u.aprovado).length;
+  const badge = $('#pendcount');
+  badge.textContent = pend ? pend + ' aguardando aprovação' : list.length + ' conta(s)';
+  badge.className = 'badge ' + (pend ? 'off' : 'on');
+  if (pend > lastPend) $('#usersdet').open = true;
+  lastPend = pend;
+  $('#userlist').innerHTML =
+    list
+      .map(
+        (u) =>
+          `<div class="urow"><div class="uinfo"><b>${esc(u.nome) || '(sem nome)'}</b><div class="mu">${esc(u.email)}</div></div><span class="badge ${u.aprovado ? 'on' : 'off'}">${u.aprovado ? 'Aprovada' : 'Pendente'}</span><button class="b${u.aprovado ? '' : ' p'}" onclick="aprovarUsuario('${esc(u.id)}',${!u.aprovado})">${u.aprovado ? 'Bloquear' : 'Aprovar'}</button></div>`
+      )
+      .join('') || '<p class="mu" style="margin:0">Nenhuma conta criada ainda.</p>';
+}
+function aprovarUsuario(id, ok) {
+  if (!isAdmin) return;
+  track(setDoc(doc(db, 'usuarios', id), { aprovado: !!ok, decididoEm: serverTimestamp() }, { merge: true }));
 }
 
 /* ---------- Valores ---------- */
@@ -940,7 +1046,7 @@ async function orig() {
 
 expose({
   arm, setConc, setBase, setPr, sd, rnd, clr, ed, add, rm, autoPr, renderResults,
-  baixarDia, baixarTudo, bk, rs, lerArquivo, importarLocal, orig,
+  aprovarUsuario, baixarDia, baixarTudo, bk, rs, lerArquivo, importarLocal, orig,
 });
 
 /* ---------- Início ---------- */
@@ -960,22 +1066,39 @@ if (!configured) {
 } else {
   $('#authForm').addEventListener('submit', submitAuth);
   $('#aforgot').addEventListener('click', forgot);
+  $('#apeek').addEventListener('click', () => showPass($('#apass').type === 'password'));
+  showPass(false);
   $('#logout').addEventListener('click', async () => {
     flushAll();
     await signOut(auth);
   });
   onAuthStateChanged(auth, async (u) => {
+    if (unsubProfile) unsubProfile();
+    if (unsubUsers) unsubUsers();
+    unsubProfile = unsubUsers = null;
+    teardown();
     user = u;
     isAdmin = false;
+    approved = false;
+    usersList = [];
+    lastPend = 0;
     if (!u) {
-      teardown();
       S = blank();
       dates = [];
       renderAll();
       return;
     }
-    isAdmin = await checkAdmin(u.uid);
-    await loadDates();
-    openDate(pickDate());
+    const admin = await checkAdmin(u.uid);
+    if (!user || user.uid !== u.uid) return;
+    isAdmin = admin;
+    if (isAdmin) {
+      approved = true;
+      watchUsers();
+      await enterApp();
+    } else {
+      S = blank();
+      renderShell();
+      watchProfile(u);
+    }
   });
 }
