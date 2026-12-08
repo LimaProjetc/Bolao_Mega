@@ -1,9 +1,29 @@
-const SEED = {
-  conc: '',
-  draw: [null, null, null, null, null, null],
-  parts: [],
-};
-const KEY = 'bolao_dpsp_v1';
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
+import {
+  getAuth,
+  onAuthStateChanged,
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  signOut,
+  updateProfile,
+  sendPasswordResetEmail,
+} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
+import {
+  getFirestore,
+  doc,
+  collection,
+  getDoc,
+  getDocs,
+  setDoc,
+  deleteDoc,
+  onSnapshot,
+  writeBatch,
+  serverTimestamp,
+} from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+import { firebaseConfig } from './firebase-config.js';
+
+/* ---------- Utilidades ---------- */
+const LOCAL_KEY = 'bolao_dpsp_v1'; // chave usada pela versão antiga (localStorage)
 const $ = (s) => document.querySelector(s);
 const esc = (s) =>
   String(s).replace(
@@ -11,7 +31,6 @@ const esc = (s) =>
     (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]
   );
 const pad = (n) => String(n).padStart(2, '0');
-const clone = (o) => JSON.parse(JSON.stringify(o));
 const norm = (s) =>
   String(s)
     .normalize('NFD')
@@ -24,59 +43,414 @@ const pn = (s) =>
       .trim()
       .replace(',', '.')
   ) || 0;
+const C = (n, r) => {
+  if (r < 0 || r > n) return 0;
+  let x = 1;
+  for (let i = 1; i <= r; i++) x = (x * (n - r + i)) / i;
+  return Math.round(x);
+};
+const pad2 = (n) => String(n).padStart(2, '0');
+function hoje() {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+const isIso = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d);
+const fmtData = (d) => (isIso(d) ? d.split('-').reverse().join('/') : d);
+const expose = (o) => Object.assign(window, o); // os handlers inline do HTML usam estas funções
+
+/* ---------- Estado ---------- */
+const blank = () => ({
+  conc: '',
+  draw: [null, null, null, null, null, null],
+  parts: [], // { id, n, on, t, uid, ord }
+  base: '6,00',
+  pr: null,
+  aberto: true,
+  exists: false,
+  loaded: false,
+});
+let S = blank();
+let user = null;
+let isAdmin = false;
+let dia = hoje(); // data do bolão aberto, no formato AAAA-MM-DD
+let dates = []; // datas que já têm bolão salvo
+let lastPrices = null;
+let unsubs = [];
+let dayTimer = null;
+let dayDirty = false;
+let pendingParts = false;
+let inflight = 0;
+const partTimers = new Map(); // id -> timer de gravação (existe = edição local ainda não enviada)
+
 const price = (N) => pn(S.pr && S.pr[N]);
-function autoPr(silent) {
-  const b = pn(S.base);
-  S.pr = S.pr || {};
-  for (let n = 6; n <= 20; n++) S.pr[n] = (b * C(n, 6)).toFixed(2).replace('.', ',');
-  if (!silent) {
-    save();
-    renderPrices();
-    renderResults();
+const byId = (id) => S.parts.find((p) => p.id === id);
+const canPart = (p) => !!user && (isAdmin || (p.uid === user.uid && S.aberto));
+const canAdd = () => !!user && (isAdmin || S.aberto);
+const inParts = () => !!(document.activeElement && document.activeElement.closest('#parts'));
+
+/* ---------- Firebase ---------- */
+const configured = !!firebaseConfig.apiKey && !firebaseConfig.apiKey.startsWith('COLE');
+let auth, db;
+if (configured) {
+  const app = initializeApp(firebaseConfig);
+  auth = getAuth(app);
+  db = getFirestore(app);
+}
+const dayRef = () => doc(db, 'bolao', dia);
+const partsCol = () => collection(db, 'bolao', dia, 'participantes');
+
+const AUTH_MSG = {
+  'auth/invalid-email': 'E-mail inválido.',
+  'auth/invalid-credential': 'E-mail ou senha incorretos.',
+  'auth/user-not-found': 'E-mail ou senha incorretos.',
+  'auth/wrong-password': 'E-mail ou senha incorretos.',
+  'auth/email-already-in-use': 'Este e-mail já tem cadastro. Use "Entrar".',
+  'auth/weak-password': 'Use uma senha com pelo menos 6 caracteres.',
+  'auth/missing-password': 'Digite a senha.',
+  'auth/too-many-requests': 'Muitas tentativas. Aguarde um pouco e tente de novo.',
+  'auth/network-request-failed': 'Sem conexão com a internet.',
+};
+function erroMsg(e) {
+  const c = (e && e.code) || '';
+  if (c.includes('permission-denied'))
+    return 'Sem permissão para esta ação (ou o bolão desta data já foi encerrado).';
+  if (c.includes('unavailable')) return 'Sem conexão com o servidor. Tente de novo.';
+  return AUTH_MSG[c] || (e && e.message) || 'Algo deu errado. Tente novamente.';
+}
+
+/* ---------- Avisos e status de gravação ---------- */
+let toastTimer;
+function notify(text, bad) {
+  const t = $('#toast');
+  t.textContent = text;
+  t.className = 'toast' + (bad ? ' bad' : '');
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => (t.hidden = true), bad ? 6000 : 3500);
+}
+function sync(state, text) {
+  const el = $('#sync');
+  el.dataset.s = state;
+  el.textContent = text;
+}
+async function track(promise) {
+  inflight++;
+  sync('busy', 'Salvando…');
+  try {
+    await promise;
+    inflight--;
+    if (!inflight) sync('ok', 'Salvo ✔');
+  } catch (e) {
+    inflight--;
+    sync('err', 'Não salvou');
+    notify(erroMsg(e), true);
   }
 }
+
+/* ---------- Gravação (com atraso para não gravar a cada tecla) ---------- */
+const dayPayload = () => ({
+  conc: S.conc || '',
+  draw: S.draw,
+  base: S.base,
+  pr: S.pr || {},
+  aberto: !!S.aberto,
+  atualizadoEm: serverTimestamp(),
+});
+function touchDay() {
+  if (!isAdmin) return;
+  dayDirty = true;
+  sync('busy', 'Salvando…');
+  clearTimeout(dayTimer);
+  dayTimer = setTimeout(flushDay, 600);
+}
+function flushDay() {
+  clearTimeout(dayTimer);
+  if (!dayDirty) return;
+  dayDirty = false;
+  track(setDoc(dayRef(), dayPayload(), { merge: true }));
+}
+const partPayload = (p) => ({
+  n: p.n,
+  on: !!p.on,
+  t: p.t,
+  uid: p.uid,
+  ord: p.ord,
+  atualizadoEm: serverTimestamp(),
+});
+function touchPart(p) {
+  if (!canPart(p)) return;
+  clearTimeout(partTimers.get(p.id));
+  partTimers.set(
+    p.id,
+    setTimeout(() => writePart(p.id), 600)
+  );
+  sync('busy', 'Salvando…');
+}
+function writePart(id) {
+  clearTimeout(partTimers.get(id));
+  partTimers.delete(id);
+  const p = byId(id);
+  if (p) track(setDoc(doc(partsCol(), id), partPayload(p)));
+}
+function flushAll() {
+  if (!db || !user) return;
+  flushDay();
+  [...partTimers.keys()].forEach(writePart);
+}
+window.addEventListener('pagehide', flushAll);
+
+/* ---------- Leitura em tempo real ---------- */
+function teardown() {
+  unsubs.forEach((f) => f());
+  unsubs = [];
+}
+function onSnapErr(e) {
+  sync('err', 'Sem acesso');
+  notify(
+    e.code === 'permission-denied'
+      ? 'Sem permissão de leitura. Confira se as regras do Firestore foram publicadas.'
+      : erroMsg(e),
+    true
+  );
+}
+function applyDay(snap) {
+  S.loaded = true;
+  S.exists = snap.exists();
+  if (S.exists && !dayDirty) {
+    const d = snap.data();
+    S.aberto = d.aberto !== false;
+    S.conc = d.conc || '';
+    S.draw = Array.from({ length: 6 }, (_, i) =>
+      d.draw && Number.isInteger(d.draw[i]) ? d.draw[i] : null
+    );
+    S.base = d.base == null ? '6,00' : String(d.base);
+    S.pr = d.pr && typeof d.pr === 'object' && Object.keys(d.pr).length ? d.pr : null;
+  }
+  if (S.exists) {
+    ensurePr();
+    lastPrices = { base: S.base, pr: S.pr };
+  }
+  renderDay();
+}
+function fromDoc(d) {
+  const x = d.data();
+  return {
+    id: d.id,
+    n: String(x.n || ''),
+    on: x.on !== false,
+    t: String(x.t || ''),
+    uid: x.uid || '',
+    ord: Number(x.ord) || 0,
+  };
+}
+function applyParts(snap) {
+  const local = new Map(S.parts.map((p) => [p.id, p]));
+  const next = snap.docs.map((d) =>
+    partTimers.has(d.id) && local.has(d.id) ? local.get(d.id) : fromDoc(d)
+  );
+  next.sort((a, b) => a.ord - b.ord || a.id.localeCompare(b.id));
+  const same = next.length === S.parts.length && next.every((p, i) => p.id === S.parts[i].id);
+  S.parts = next;
+  renderResults();
+  if (inParts()) {
+    if (!same) pendingParts = true; // não mexe na tela enquanto alguém digita
+    S.parts.forEach((p) => meta(p.id));
+  } else {
+    renderParts();
+  }
+}
+document.addEventListener('focusout', () =>
+  setTimeout(() => {
+    if (pendingParts && !inParts()) {
+      pendingParts = false;
+      renderParts();
+    }
+  }, 0)
+);
+
+async function checkAdmin(uid) {
+  try {
+    return (await getDoc(doc(db, 'admins', uid))).exists();
+  } catch (e) {
+    return false;
+  }
+}
+async function loadDates() {
+  try {
+    dates = (await getDocs(collection(db, 'bolao'))).docs.map((d) => d.id).sort().reverse();
+  } catch (e) {
+    dates = [];
+  }
+}
+/* Abre a data de hoje se já existir bolão; senão, o mais recente salvo; senão, hoje */
+function pickDate() {
+  const h = hoje();
+  return dates.includes(h) || !dates.length ? h : dates[0];
+}
+function openDate(a) {
+  flushAll();
+  teardown();
+  dia = String(a);
+  S = blank();
+  renderAll();
+  unsubs = [onSnapshot(dayRef(), applyDay, onSnapErr), onSnapshot(partsCol(), applyParts, onSnapErr)];
+}
+
+/* ---------- Telas: login, barra, data ---------- */
+function renderShell() {
+  const logged = !!user;
+  $('#setup').hidden = configured;
+  $('#auth').hidden = !configured || logged;
+  $('#bar').hidden = !logged;
+  $('#app').hidden = !logged;
+  if (!logged) return;
+  $('#who').textContent = user.displayName || user.email || '';
+  $('#role').hidden = !isAdmin;
+  document.querySelectorAll('[data-only="admin"]').forEach((el) => (el.hidden = !isAdmin));
+
+  if ($('#datesel').value !== dia) $('#datesel').value = isIso(dia) ? dia : '';
+  $('#datelist').innerHTML =
+    '<option value="">' +
+    (dates.length ? 'Datas salvas (' + dates.length + ')…' : 'Nenhuma data salva ainda') +
+    '</option>' +
+    dates
+      .map((d) => `<option value="${esc(d)}"${d === dia ? ' selected' : ''}>${esc(fmtData(d))}</option>`)
+      .join('');
+
+  const st = $('#status');
+  const ready = S.loaded && S.exists;
+  st.hidden = !ready;
+  st.textContent = S.aberto ? 'Apostas abertas' : 'Apostas encerradas';
+  st.className = 'badge ' + (S.aberto ? 'on' : 'off');
+  $('#aberto').checked = !!S.aberto;
+
+  $('#sections').hidden = !ready;
+  $('#empty').hidden = ready;
+  $('#emptytxt').textContent = !S.loaded
+    ? 'Carregando…'
+    : isAdmin
+      ? `O bolão de ${fmtData(dia)} ainda não foi aberto.`
+      : `O organizador ainda não abriu o bolão de ${fmtData(dia)}.`;
+  $('#opendate').hidden = !(isAdmin && S.loaded && !S.exists);
+
+  $('#conc').disabled = !isAdmin;
+  $('#base').disabled = !isAdmin;
+  $('#addrow').hidden = !canAdd();
+  $('#partsnote').textContent = isAdmin
+    ? 'Como organizador, você edita os jogos de todos.'
+    : S.aberto
+      ? 'Você só consegue editar os jogos que você mesmo cadastrou.'
+      : 'Apostas encerradas: os jogos estão bloqueados para edição.';
+  $('#bimp').hidden = !(isAdmin && hasLocal());
+}
+function renderDay() {
+  renderShell();
+  if (!S.exists) return;
+  const typing = document.activeElement && document.activeElement.closest('#draw, #conc, #base, #prg');
+  if (!typing) {
+    renderDraw();
+    renderPrices();
+  }
+  renderResults();
+}
+function renderAll() {
+  ensurePr();
+  renderShell();
+  renderDraw();
+  renderParts();
+  renderPrices();
+  renderResults();
+}
+
+/* ---------- Autenticação ---------- */
+let mode = 'login';
+function setMode(m) {
+  mode = m;
+  $('#authForm').dataset.mode = m;
+  document
+    .querySelectorAll('.tab')
+    .forEach((t) => t.setAttribute('aria-selected', String(t.dataset.mode === m)));
+  $('#asubmit').textContent = m === 'login' ? 'Entrar' : 'Criar conta';
+  $('#apass').autocomplete = m === 'login' ? 'current-password' : 'new-password';
+  $('#aerr').textContent = '';
+}
+async function submitAuth(ev) {
+  ev.preventDefault();
+  const email = $('#aemail').value.trim();
+  const pass = $('#apass').value;
+  const name = $('#aname').value.trim();
+  const btn = $('#asubmit');
+  $('#aerr').textContent = '';
+  if (!email || !pass) {
+    $('#aerr').textContent = 'Preencha e-mail e senha.';
+    return;
+  }
+  if (mode === 'signup' && !name) {
+    $('#aerr').textContent = 'Informe seu nome.';
+    return;
+  }
+  btn.disabled = true;
+  try {
+    if (mode === 'login') {
+      await signInWithEmailAndPassword(auth, email, pass);
+    } else {
+      const cred = await createUserWithEmailAndPassword(auth, email, pass);
+      await updateProfile(cred.user, { displayName: name });
+      renderShell();
+    }
+    $('#apass').value = '';
+  } catch (e) {
+    $('#aerr').textContent = erroMsg(e);
+  } finally {
+    btn.disabled = false;
+  }
+}
+async function forgot() {
+  const email = $('#aemail').value.trim();
+  if (!email) {
+    $('#aerr').textContent = 'Digite seu e-mail acima para receber o link de redefinição.';
+    return;
+  }
+  try {
+    await sendPasswordResetEmail(auth, email);
+    $('#aerr').textContent = '';
+    notify('Se este e-mail tiver cadastro, enviamos o link para redefinir a senha.');
+  } catch (e) {
+    $('#aerr').textContent = erroMsg(e);
+  }
+}
+
+/* ---------- Valores ---------- */
+function prDefault(base) {
+  const b = pn(base),
+    pr = {};
+  for (let n = 6; n <= 20; n++) pr[n] = (b * C(n, 6)).toFixed(2).replace('.', ',');
+  return pr;
+}
+function ensurePr() {
+  if (!S.pr) S.pr = prDefault(S.base);
+}
+function autoPr() {
+  if (!isAdmin) return;
+  S.pr = prDefault(S.base);
+  touchDay();
+  renderPrices();
+  renderResults();
+}
 function renderPrices() {
+  ensurePr();
+  const dis = isAdmin ? '' : ' disabled';
   $('#base').value = S.base;
   $('#prg').innerHTML = Array.from({ length: 15 }, (_, i) => i + 6)
     .map(
       (n) =>
-        `<label>${n} dezenas<input inputmode="decimal" value="${esc(S.pr[n] == null ? '' : S.pr[n])}" oninput="S.pr[${n}]=this.value;save();renderResults()"></label>`
+        `<label>${n} dezenas<input inputmode="decimal"${dis} value="${esc(S.pr[n] == null ? '' : S.pr[n])}" oninput="setPr(${n},this.value)"></label>`
     )
     .join('');
 }
-let S;
-try {
-  const r = localStorage.getItem(KEY);
-  if (r) S = JSON.parse(r);
-} catch (e) {}
-if (!S || !Array.isArray(S.parts) || !Array.isArray(S.draw)) S = clone(SEED);
-function save() {
-  try {
-    localStorage.setItem(KEY, JSON.stringify(S));
-  } catch (e) {}
-}
-function msg(t, bad) {
-  const m = $('#msg');
-  m.textContent = t;
-  m.className = bad ? 'er' : 'mu';
-}
-const armed = {};
-function arm(id, btn, fn, lbl) {
-  if (armed[id]) {
-    armed[id] = 0;
-    btn.textContent = lbl;
-    fn();
-    return;
-  }
-  armed[id] = 1;
-  btn.textContent = 'Confirmar?';
-  setTimeout(() => {
-    armed[id] = 0;
-    btn.textContent = lbl;
-  }, 3000);
-}
 
-/* Lê um jogo por linha; válido = 6 dezenas distintas entre 1 e 60 */
+/* ---------- Jogos ---------- */
+/* Lê um jogo por linha; válido = 6 a 20 dezenas distintas entre 1 e 60 */
 function parse(t) {
   const out = [];
   let k = 0;
@@ -96,30 +470,18 @@ function parse(t) {
   return out;
 }
 const dset = () => new Set(S.draw.filter((n) => Number.isInteger(n) && n >= 1 && n <= 60));
-const C = (n, r) => {
-  if (r < 0 || r > n) return 0;
-  let x = 1;
-  for (let i = 1; i <= r; i++) x = (x * (n - r + i)) / i;
-  return Math.round(x);
-};
 
 /* Sorteio */
 function renderDraw() {
   $('#conc').value = S.conc || '';
+  const dis = isAdmin ? '' : ' disabled';
   $('#draw').innerHTML = S.draw
     .map(
       (v, i) =>
-        `<input type="number" min="1" max="60" inputmode="numeric" aria-label="Dezena ${i + 1}" value="${v == null ? '' : v}" oninput="sd(${i},this)">`
+        `<input type="number" min="1" max="60" inputmode="numeric"${dis} aria-label="Dezena ${i + 1}" value="${v == null ? '' : v}" oninput="sd(${i},this)">`
     )
     .join('');
   dupMark();
-}
-function sd(i, el) {
-  const v = parseInt(el.value, 10);
-  S.draw[i] = Number.isInteger(v) && v >= 1 && v <= 60 ? v : null;
-  dupMark();
-  save();
-  renderResults();
 }
 function dupMark() {
   const els = [...document.querySelectorAll('#draw input')];
@@ -130,24 +492,11 @@ function dupMark() {
     e.classList.toggle('dup', bad);
   });
 }
-function rnd() {
-  const s = new Set();
-  while (s.size < 6) s.add(1 + Math.floor(Math.random() * 60));
-  S.draw = [...s].sort((a, b) => a - b);
-  save();
-  renderDraw();
-  renderResults();
-}
-function clr() {
-  S.draw = [null, null, null, null, null, null];
-  save();
-  renderDraw();
-  renderResults();
-}
 
 /* Resultados */
 function renderResults() {
   const d = dset();
+  const mine = user ? user.uid : null;
   const openN = new Set(
     [...document.querySelectorAll('#res details[open]')].map((e) => e.dataset.n)
   );
@@ -213,7 +562,7 @@ function renderResults() {
   $('#res').innerHTML =
     RF.map(
       ({ r, i }) =>
-        `<details class="rw" data-n="${esc(r.p.n)}"${openN.has(r.p.n) ? ' open' : ''}><summary><span class="pos">${i + 1}º</span><span class="nm">${esc(r.p.n) || '(sem nome)'}</span><span class="chips">${r.gs.map((x) => `<i class="h h${x.h}" title="Jogo ${x.k} · ${x.g.length} dezenas">${x.h}</i>`).join('') || '<em class="mu">sem jogos válidos</em>'}</span><span class="bt" title="Melhor jogo">${r.best}</span><span class="mu" title="Custo dos jogos" style="min-width:84px;text-align:right">${fmt(r.cost)}</span></summary><div class="gm">${r.gs.map((x) => `<div><small>J${x.k}</small>${x.g.map((n) => `<span class="n${d.has(n) ? ' hit' : ''}">${pad(n)}</span>`).join('')} <b>${x.h}</b>${x.g.length > 6 ? ` <span class="mu">(${x.g.length} dezenas)</span>` : ''} <span class="mu">· ${fmt(x.cost)}</span></div>`).join('')}</div></details>`
+        `<details class="rw" data-n="${esc(r.p.n)}"${openN.has(r.p.n) ? ' open' : ''}><summary><span class="pos">${i + 1}º</span><span class="nm">${esc(r.p.n) || '(sem nome)'}${mine && r.p.uid === mine ? '<span class="own">seu</span>' : ''}</span><span class="chips">${r.gs.map((x) => `<i class="h h${x.h}" title="Jogo ${x.k} · ${x.g.length} dezenas">${x.h}</i>`).join('') || '<em class="mu">sem jogos válidos</em>'}</span><span class="bt" title="Melhor jogo">${r.best}</span><span class="mu" title="Custo dos jogos" style="min-width:84px;text-align:right">${fmt(r.cost)}</span></summary><div class="gm">${r.gs.map((x) => `<div><small>J${x.k}</small>${x.g.map((n) => `<span class="n${d.has(n) ? ' hit' : ''}">${pad(n)}</span>`).join('')} <b>${x.h}</b>${x.g.length > 6 ? ` <span class="mu">(${x.g.length} dezenas)</span>` : ''} <span class="mu">· ${fmt(x.cost)}</span></div>`).join('')}</div></details>`
     ).join('') ||
     `<p class="mu">${R.length ? 'Nenhum participante encontrado.' : 'Nenhum participante ativo.'}</p>`;
   /* custo total */
@@ -265,105 +614,368 @@ function renderResults() {
     : 'Nenhum jogo repetido entre os participantes.';
 }
 
-/* Edição de participantes */
-function renderParts(openIdx) {
+/* Edição de participantes (sempre por id, nunca por posição na lista) */
+function renderParts(openId) {
   const openSet = new Set(
-    [...document.querySelectorAll('#parts details[open]')].map((e) => +e.dataset.i)
+    [...document.querySelectorAll('#parts details[open]')].map((e) => e.dataset.id)
   );
-  if (openIdx != null) openSet.add(openIdx);
+  if (openId) openSet.add(openId);
+  const mine = user ? user.uid : null;
   $('#parts').innerHTML = S.parts
-    .map(
-      (p, i) =>
-        `<details class="pe" data-i="${i}"${openSet.has(i) ? ' open' : ''}><summary><b id="s${i}">${esc(p.n) || '(sem nome)'}</b><span class="mu" id="m${i}"></span></summary><div class="pb"><div class="row"><input value="${esc(p.n)}" oninput="ed(${i},'n',this.value)" placeholder="Nome" style="flex:1;min-width:160px"><label class="ck"><input type="checkbox"${p.on ? ' checked' : ''} onchange="ed(${i},'on',this.checked)"> participa do bolão</label></div><textarea rows="${Math.max(3, parse(p.t).length + 1)}" oninput="ed(${i},'t',this.value)" placeholder="Um jogo por linha (6 a 20 dezenas), ex.: 05 13 22 24 39 51">${esc(p.t)}</textarea><div class="er" id="e${i}"></div><div><button class="b" onclick="arm('r${i}',this,()=>rm(${i}),'Remover participante')">Remover participante</button></div></div></details>`
-    )
+    .map((p) => {
+      const dis = canPart(p) ? '' : ' disabled';
+      return `<details class="pe" data-id="${p.id}"${openSet.has(p.id) ? ' open' : ''}><summary><b id="s${p.id}">${esc(p.n) || '(sem nome)'}</b>${mine && p.uid === mine ? '<span class="own">seu</span>' : ''}<span class="mu" id="m${p.id}"></span></summary><div class="pb"><div class="row"><input${dis} maxlength="60" value="${esc(p.n)}" oninput="ed('${p.id}','n',this.value)" placeholder="Nome" style="flex:1;min-width:160px"><label class="ck"><input type="checkbox"${dis}${p.on ? ' checked' : ''} onchange="ed('${p.id}','on',this.checked)"> participa do bolão</label></div><textarea${dis} maxlength="5000" rows="${Math.max(3, parse(p.t).length + 1)}" oninput="ed('${p.id}','t',this.value)" placeholder="Um jogo por linha (6 a 20 dezenas), ex.: 05 13 22 24 39 51">${esc(p.t)}</textarea><div class="er" id="e${p.id}"></div><div><button class="b"${dis} onclick="arm('r${p.id}',this,()=>rm('${p.id}'),'Remover participante')">Remover participante</button></div></div></details>`;
+    })
     .join('');
-  S.parts.forEach((_, i) => meta(i));
+  S.parts.forEach((p) => meta(p.id));
 }
-function meta(i) {
-  const p = S.parts[i],
-    ps = parse(p.t),
+function meta(id) {
+  const p = byId(id),
+    m = $('#m' + id),
+    e = $('#e' + id);
+  if (!p || !m || !e) return;
+  const ps = parse(p.t),
     bad = ps.filter((x) => !x.ok);
-  $('#m' + i).textContent =
-    ' · ' + (ps.length - bad.length) + ' jogo(s)' + (p.on ? '' : ' · fora do bolão');
-  $('#e' + i).textContent = bad.length
+  m.textContent = ' · ' + (ps.length - bad.length) + ' jogo(s)' + (p.on ? '' : ' · fora do bolão');
+  e.textContent = bad.length
     ? 'Jogo(s) inválido(s): ' +
       bad.map((x) => 'J' + x.k).join(', ') +
       ' (use de 6 a 20 dezenas diferentes, entre 1 e 60)'
     : '';
 }
-function ed(i, f, v) {
-  S.parts[i][f] = v;
-  if (f === 'n') $('#s' + i).textContent = v || '(sem nome)';
-  save();
-  meta(i);
+
+/* ---------- Ações chamadas pelo HTML ---------- */
+const armed = {};
+function arm(id, btn, fn, lbl) {
+  if (armed[id]) {
+    armed[id] = 0;
+    btn.textContent = lbl;
+    fn();
+    return;
+  }
+  armed[id] = 1;
+  btn.textContent = 'Confirmar?';
+  setTimeout(() => {
+    armed[id] = 0;
+    btn.textContent = lbl;
+  }, 3000);
+}
+function setConc(v) {
+  if (!isAdmin) return;
+  S.conc = v;
+  touchDay();
+}
+function setBase(v) {
+  if (!isAdmin) return;
+  S.base = v;
+  touchDay();
+}
+function setPr(n, v) {
+  if (!isAdmin) return;
+  ensurePr();
+  S.pr[n] = v;
+  touchDay();
+  renderResults();
+}
+function sd(i, el) {
+  if (!isAdmin) return;
+  const v = parseInt(el.value, 10);
+  S.draw[i] = Number.isInteger(v) && v >= 1 && v <= 60 ? v : null;
+  dupMark();
+  touchDay();
+  renderResults();
+}
+function rnd() {
+  if (!isAdmin) return;
+  const s = new Set();
+  while (s.size < 6) s.add(1 + Math.floor(Math.random() * 60));
+  S.draw = [...s].sort((a, b) => a - b);
+  touchDay();
+  renderDraw();
+  renderResults();
+}
+function clr() {
+  if (!isAdmin) return;
+  S.draw = [null, null, null, null, null, null];
+  touchDay();
+  renderDraw();
+  renderResults();
+}
+function ed(id, f, v) {
+  const p = byId(id);
+  if (!p || !canPart(p)) return;
+  p[f] = v;
+  if (f === 'n') $('#s' + id).textContent = v || '(sem nome)';
+  touchPart(p);
+  meta(id);
   renderResults();
 }
 function add() {
+  if (!canAdd()) return;
   const el = $('#newn'),
     n = el.value.trim();
   if (!n) {
     el.focus();
     return;
   }
-  S.parts.push({ n, on: true, t: '' });
+  const ref = doc(partsCol());
+  const p = { id: ref.id, n, on: true, t: '', uid: user.uid, ord: Date.now() };
+  S.parts.push(p);
   el.value = '';
-  save();
-  renderParts(S.parts.length - 1);
+  renderParts(p.id);
   renderResults();
+  writePart(p.id);
 }
-function rm(i) {
-  S.parts.splice(i, 1);
-  save();
+function rm(id) {
+  const p = byId(id);
+  if (!p || !canPart(p)) return;
+  clearTimeout(partTimers.get(id));
+  partTimers.delete(id);
+  S.parts = S.parts.filter((x) => x.id !== id);
   renderParts();
   renderResults();
+  track(deleteDoc(doc(partsCol(), id)));
 }
 
-/* Backup */
-function bk() {
-  $('#bkt').value = JSON.stringify(S);
-  $('#bkt').select();
-  msg('Backup gerado. Copie o texto e guarde em local seguro.');
+/* ---------- Datas ---------- */
+function trocarData(v) {
+  if (isIso(v) && v !== dia) openDate(v);
+  else renderShell();
 }
-function rs() {
+async function abrirData() {
+  if (!isAdmin) return;
+  let src = lastPrices;
+  if (!src && dates.length) {
+    try {
+      const d = (await getDoc(doc(db, 'bolao', dates[0]))).data() || {};
+      src = { base: String(d.base || '6,00'), pr: d.pr || null };
+    } catch (e) {
+      src = null;
+    }
+  }
+  const base = src ? src.base : '6,00';
+  const pr = src && src.pr ? src.pr : prDefault(base);
+  await track(
+    setDoc(dayRef(), {
+      conc: '',
+      draw: [null, null, null, null, null, null],
+      base,
+      pr,
+      aberto: true,
+      criadoEm: serverTimestamp(),
+      atualizadoEm: serverTimestamp(),
+    })
+  );
+  if (!dates.includes(dia)) dates = [...dates, dia].sort().reverse();
+  renderShell();
+}
+function setAberto(v) {
+  if (!isAdmin) return;
+  S.aberto = v;
+  touchDay();
+  renderShell();
+  renderParts();
+}
+
+/* ---------- Histórico e backup ---------- */
+const BAD = new Error('Texto de backup inválido.');
+const stateForBackup = () => ({
+  conc: S.conc,
+  draw: S.draw,
+  parts: S.parts.map(({ n, on, t }) => ({ n, on, t })),
+  base: S.base,
+  pr: S.pr,
+});
+function normalize(o) {
+  if (!o || !Array.isArray(o.parts)) throw BAD;
+  const dr = (Array.isArray(o.draw) ? o.draw : []).slice(0, 6);
+  while (dr.length < 6) dr.push(null);
+  return {
+    conc: String(o.conc || ''),
+    draw: dr.map((n) => (Number.isInteger(n) && n >= 1 && n <= 60 ? n : null)),
+    parts: o.parts.map((p) => ({
+      n: String(p.n || '').slice(0, 60),
+      on: p.on !== false,
+      t: String(p.t || ''),
+    })),
+    base: String(o.base || '6,00'),
+    pr: o.pr && typeof o.pr === 'object' ? o.pr : null,
+  };
+}
+function download(name, obj) {
+  const blob = new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+function baixarDia() {
+  download(`bolao-mega-${dia}.json`, {
+    data: dia,
+    ...stateForBackup(),
+    exportadoEm: new Date().toISOString(),
+  });
+}
+async function baixarTudo() {
   try {
-    const o = JSON.parse($('#bkt').value);
-    if (!o || !Array.isArray(o.parts)) throw 0;
-    const dr = (Array.isArray(o.draw) ? o.draw : []).slice(0, 6);
-    while (dr.length < 6) dr.push(null);
-    S = {
-      conc: String(o.conc || ''),
-      draw: dr.map((n) => (Number.isInteger(n) ? n : null)),
-      parts: o.parts.map((p) => ({
-        n: String(p.n || ''),
-        on: p.on !== false,
-        t: String(p.t || ''),
-      })),
-      base: String(o.base || '6,00'),
-      pr: o.pr && typeof o.pr === 'object' ? o.pr : null,
-    };
-    save();
-    renderAll();
-    msg('Backup restaurado com sucesso.');
+    const out = { versao: 1, exportadoEm: new Date().toISOString(), datas: {} };
+    const list = [...new Set([...dates, ...(S.exists ? [dia] : [])])].sort();
+    for (const y of list) {
+      const [ys, ps] = await Promise.all([
+        getDoc(doc(db, 'bolao', y)),
+        getDocs(collection(db, 'bolao', y, 'participantes')),
+      ]);
+      const d = ys.exists() ? ys.data() : {};
+      out.datas[y] = {
+        conc: d.conc || '',
+        draw: d.draw || [],
+        base: d.base || '',
+        pr: d.pr || null,
+        aberto: d.aberto !== false,
+        parts: ps.docs
+          .map(fromDoc)
+          .sort((a, b) => a.ord - b.ord)
+          .map(({ n, on, t }) => ({ n, on, t })),
+      };
+    }
+    download('bolao-mega-historico-completo.json', out);
   } catch (e) {
-    msg('Texto de backup inválido.', 1);
+    notify(erroMsg(e), true);
   }
 }
-function orig() {
-  const pr = S.pr,
-    b = S.base;
-  S = clone(SEED);
-  S.pr = pr;
-  S.base = b;
-  save();
-  renderAll();
-  msg('Dados iniciais restaurados.');
+function bk() {
+  $('#bkt').value = JSON.stringify(stateForBackup());
+  $('#bkt').select();
+  notify('Backup gerado. Copie o texto e guarde em local seguro.');
 }
-function renderAll() {
-  if (S.base == null) S.base = '6,00';
-  if (!S.pr) autoPr(true);
-  renderDraw();
-  renderParts();
-  renderPrices();
-  renderResults();
+function lerArquivo(input) {
+  const f = input.files && input.files[0];
+  if (!f) return;
+  const r = new FileReader();
+  r.onload = () => {
+    $('#bkt').value = String(r.result || '');
+    notify('Arquivo carregado. Clique em "Restaurar do texto" para aplicar.');
+  };
+  r.readAsText(f);
+  input.value = '';
 }
-renderAll();
+async function importState(st) {
+  if (!isAdmin) return;
+  if (S.parts.length + st.parts.length + 1 > 500) throw new Error('Participantes demais para importar de uma vez.');
+  const batch = writeBatch(db);
+  S.parts.forEach((p) => {
+    clearTimeout(partTimers.get(p.id));
+    partTimers.delete(p.id);
+    batch.delete(doc(partsCol(), p.id));
+  });
+  const stamp = Date.now();
+  st.parts.forEach((p, i) =>
+    batch.set(doc(partsCol()), {
+      n: p.n,
+      on: p.on,
+      t: p.t,
+      uid: user.uid,
+      ord: stamp + i,
+      atualizadoEm: serverTimestamp(),
+    })
+  );
+  const y = {
+    conc: st.conc,
+    draw: st.draw,
+    base: st.base,
+    pr: st.pr || prDefault(st.base),
+    aberto: S.exists ? S.aberto : true,
+    atualizadoEm: serverTimestamp(),
+  };
+  if (!S.exists) y.criadoEm = serverTimestamp();
+  batch.set(dayRef(), y, { merge: true });
+  dayDirty = false;
+  await track(batch.commit());
+  if (!dates.includes(dia)) dates = [...dates, dia].sort().reverse();
+}
+async function rs() {
+  if (!isAdmin) return;
+  try {
+    await importState(normalize(JSON.parse($('#bkt').value)));
+    notify('Backup restaurado com sucesso.');
+  } catch (e) {
+    notify(e === BAD || e instanceof SyntaxError ? BAD.message : erroMsg(e), true);
+  }
+}
+function readLocal() {
+  try {
+    const o = JSON.parse(localStorage.getItem(LOCAL_KEY) || 'null');
+    return o && Array.isArray(o.parts) && o.parts.length ? o : null;
+  } catch (e) {
+    return null;
+  }
+}
+const hasLocal = () => !!readLocal();
+async function importarLocal() {
+  const o = readLocal();
+  if (!o) return;
+  try {
+    await importState(normalize(o));
+    notify('Dados antigos importados para ' + fmtData(dia) + '.');
+  } catch (e) {
+    notify(erroMsg(e), true);
+  }
+}
+async function orig() {
+  if (!isAdmin) return;
+  const batch = writeBatch(db);
+  S.parts.forEach((p) => batch.delete(doc(partsCol(), p.id)));
+  batch.set(
+    dayRef(),
+    { conc: '', draw: [null, null, null, null, null, null], atualizadoEm: serverTimestamp() },
+    { merge: true }
+  );
+  dayDirty = false;
+  await track(batch.commit());
+  notify('Bolão de ' + fmtData(dia) + ' zerado.');
+}
+
+expose({
+  arm, setConc, setBase, setPr, sd, rnd, clr, ed, add, rm, autoPr, renderResults,
+  baixarDia, baixarTudo, bk, rs, lerArquivo, importarLocal, orig,
+});
+
+/* ---------- Início ---------- */
+$('#datesel').addEventListener('change', (e) => trocarData(e.target.value));
+$('#datelist').addEventListener('change', (e) => {
+  if (e.target.value) {
+    $('#datesel').value = e.target.value;
+    trocarData(e.target.value);
+  }
+});
+$('#opendate').addEventListener('click', abrirData);
+$('#aberto').addEventListener('change', (e) => setAberto(e.target.checked));
+document.querySelectorAll('.tab').forEach((t) => t.addEventListener('click', () => setMode(t.dataset.mode)));
+
+if (!configured) {
+  renderShell();
+} else {
+  $('#authForm').addEventListener('submit', submitAuth);
+  $('#aforgot').addEventListener('click', forgot);
+  $('#logout').addEventListener('click', async () => {
+    flushAll();
+    await signOut(auth);
+  });
+  onAuthStateChanged(auth, async (u) => {
+    user = u;
+    isAdmin = false;
+    if (!u) {
+      teardown();
+      S = blank();
+      dates = [];
+      renderAll();
+      return;
+    }
+    isAdmin = await checkAdmin(u.uid);
+    await loadDates();
+    openDate(pickDate());
+  });
+}

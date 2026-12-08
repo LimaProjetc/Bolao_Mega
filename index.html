@@ -3,128 +3,229 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <title>🍀 Bolão · Mega-Sena</title>
+    <title>🍀 Bolão DPSP · Mega-Sena</title>
     <link rel="stylesheet" href="CSS/style.css" />
   </head>
   <body>
     <main>
-      <h1>🍀 Bolão · Mega-Sena</h1>
+      <h1>🍀 Bolão DPSP · Mega-Sena</h1>
       <p class="sub">
         Informe as 6 dezenas sorteadas e veja acertos, ranking e ganhadores de Quadra, Quina e Sena.
-        Tudo é salvo automaticamente neste navegador.
+        Tudo é salvo automaticamente na nuvem, separado por data do bolão.
       </p>
 
-      <section class="card">
-        <h2>Números sorteados</h2>
-        <div class="row" style="margin-bottom: 10px">
-          <input
-            id="conc"
-            placeholder="Concurso / data (opcional)"
-            oninput="
-              S.conc = this.value;
-              save();
-            "
-            style="flex: 1; min-width: 180px"
-          />
-        </div>
-        <div class="row" id="draw"></div>
-        <div class="row" style="margin-top: 10px">
-          <button class="b" onclick="rnd()">🎲 Sortear (teste)</button
-          ><button class="b" onclick="clr()">Limpar</button><span class="mu" id="st"></span>
-        </div>
-      </section>
+      <noscript><p class="er">Ative o JavaScript para usar o bolão.</p></noscript>
 
-      <section class="card">
-        <h2>Prêmios</h2>
-        <div class="pzs" id="prizes"></div>
-      </section>
-
-      <section class="card">
-        <div class="row" style="justify-content: space-between; margin-bottom: 6px">
-          <h2 style="margin: 0">
-            Resultado por participante <span class="mu">· clique para ver os jogos</span>
-          </h2>
-          <input
-            id="flt"
-            type="search"
-            placeholder="🔍 Filtrar participante"
-            aria-label="Filtrar participante"
-            oninput="renderResults()"
-            style="min-width: 170px"
-          />
-        </div>
-        <div class="mu" id="fsum" style="margin-bottom: 6px"></div>
-        <div class="mu leg" style="margin-bottom: 8px">
-          Acertos: <i class="h h0">0</i><i class="h h2">2</i><i class="h h3">3</i
-          ><i class="h h4">4</i><i class="h h5">5</i><i class="h h6">6</i>
-        </div>
-        <div id="res"></div>
-      </section>
-
-      <section class="card">
-        <h2>Estatísticas</h2>
-        <div class="stats" id="stats"></div>
-        <div class="mu" style="margin-bottom: 4px">Dezenas mais apostadas</div>
-        <div class="top" id="top"></div>
-        <div id="rep" class="mu" style="margin-top: 10px"></div>
-      </section>
-
-      <section class="card">
-        <h2>Valores das apostas</h2>
-        <p class="mu" style="margin-top: 0">
-          Informe o valor atual de cada tipo de jogo. O programa multiplica pela quantidade de jogos
-          de cada tipo e soma o total.
+      <section id="setup" class="card" hidden>
+        <h2>Falta conectar o Firebase</h2>
+        <p class="mu" style="margin: 0">
+          Abra <b>JS/firebase-config.js</b> e cole o <b>firebaseConfig</b> do seu projeto. O passo a
+          passo está no arquivo <b>LEIAME-FIREBASE.md</b>.
         </p>
-        <div class="row" style="margin-bottom: 10px">
-          <label class="ck"
-            >Jogo de 6 dezenas (R$)
-            <input
-              id="base"
-              inputmode="decimal"
-              style="width: 90px"
-              oninput="
-                S.base = this.value;
-                save();
-              " /></label
-          ><button class="b" onclick="autoPr()">Calcular os demais automaticamente</button>
-        </div>
-        <div id="prg" class="prg"></div>
-        <div id="cost" style="margin-top: 12px"></div>
       </section>
 
-      <section class="card">
-        <h2>Participantes e jogos</h2>
-        <div class="row" style="margin-bottom: 10px">
-          <input
-            id="newn"
-            placeholder="Nome do novo participante"
-            style="flex: 1; min-width: 180px"
-          /><button class="b p" onclick="add()">Adicionar</button>
-        </div>
-        <div id="parts"></div>
-      </section>
-
-      <section class="card">
-        <h2>Backup</h2>
-        <p class="mu" style="margin-top: 0">
-          Gere o texto, guarde onde quiser e cole aqui para restaurar em outro navegador ou
-          computador.
-        </p>
-        <textarea
-          id="bkt"
-          rows="4"
-          placeholder="Cole aqui o texto do backup para restaurar"
-        ></textarea>
-        <div class="row" style="margin-top: 8px">
-          <button class="b" onclick="bk()">Gerar backup</button
-          ><button class="b" onclick="rs()">Restaurar do texto</button>
-          <button class="b" id="bo" onclick="arm('o', this, orig, 'Restaurar dados iniciais')">
-            Restaurar dados iniciais
+      <section id="auth" class="card auth" hidden>
+        <h2>Entre para participar</h2>
+        <div class="tabs" role="tablist">
+          <button type="button" class="tab" role="tab" data-mode="login" aria-selected="true">
+            Entrar
+          </button>
+          <button type="button" class="tab" role="tab" data-mode="signup" aria-selected="false">
+            Criar conta
           </button>
         </div>
-        <div class="mu" id="msg" style="margin-top: 6px"></div>
+        <form id="authForm" data-mode="login" novalidate>
+          <label class="f f-name"
+            >Seu nome
+            <input id="aname" autocomplete="name" maxlength="40" placeholder="Como aparece no bolão"
+          /></label>
+          <label class="f"
+            >E-mail
+            <input id="aemail" type="email" autocomplete="email" inputmode="email" required
+          /></label>
+          <label class="f"
+            >Senha
+            <input
+              id="apass"
+              type="password"
+              autocomplete="current-password"
+              minlength="6"
+              required
+          /></label>
+          <button class="b p" id="asubmit" style="width: 100%">Entrar</button>
+          <div class="row" style="justify-content: space-between; margin-top: 6px">
+            <button type="button" class="link" id="aforgot">Esqueci minha senha</button>
+          </div>
+          <div class="er" id="aerr" role="alert"></div>
+        </form>
       </section>
+
+      <div id="bar" class="bar" hidden>
+        <span
+          >Olá, <b id="who"></b> <span id="role" class="badge on" hidden>organizador</span></span
+        >
+        <button class="b" id="logout" type="button">Sair</button>
+      </div>
+
+      <div id="app" hidden>
+        <section class="card">
+          <div class="row">
+            <label class="ck"
+              >Data do bolão
+              <input id="datesel" type="date" aria-label="Data do bolão" /></label
+            ><label class="ck"
+              ><span class="mu">ou</span>
+              <select id="datelist" aria-label="Datas já salvas"></select
+            ></label>
+            <span id="status" class="badge"></span>
+            <span id="sync" class="sync mu" data-s=""></span>
+          </div>
+          <div class="row" data-only="admin" style="margin-top: 10px">
+            <label class="ck"
+              ><input type="checkbox" id="aberto" /> Aceitando apostas (os participantes podem
+              editar os próprios jogos)</label
+            >
+          </div>
+        </section>
+
+        <section id="empty" class="card" hidden>
+          <p id="emptytxt" class="mu" style="margin: 0 0 10px"></p>
+          <button class="b p" id="opendate" type="button" data-only="admin">Abrir bolão desta data</button>
+        </section>
+
+        <div id="sections" hidden>
+          <section class="card">
+            <h2>Números sorteados</h2>
+            <div class="row" style="margin-bottom: 10px">
+              <input
+                id="conc"
+                placeholder="Concurso / data (opcional)"
+                oninput="setConc(this.value)"
+                style="flex: 1; min-width: 180px"
+              />
+            </div>
+            <div class="row" id="draw"></div>
+            <div class="row" style="margin-top: 10px">
+              <span data-only="admin" class="row"
+                ><button class="b" onclick="rnd()">🎲 Sortear (teste)</button
+                ><button class="b" onclick="clr()">Limpar</button></span
+              ><span class="mu" id="st"></span>
+            </div>
+          </section>
+
+          <section class="card">
+            <h2>Prêmios</h2>
+            <div class="pzs" id="prizes"></div>
+          </section>
+
+          <section class="card">
+            <div class="row" style="justify-content: space-between; margin-bottom: 6px">
+              <h2 style="margin: 0">
+                Resultado por participante <span class="mu">· clique para ver os jogos</span>
+              </h2>
+              <input
+                id="flt"
+                type="search"
+                placeholder="🔍 Filtrar participante"
+                aria-label="Filtrar participante"
+                oninput="renderResults()"
+                style="min-width: 170px"
+              />
+            </div>
+            <div class="mu" id="fsum" style="margin-bottom: 6px"></div>
+            <div class="mu leg" style="margin-bottom: 8px">
+              Acertos: <i class="h h0">0</i><i class="h h2">2</i><i class="h h3">3</i
+              ><i class="h h4">4</i><i class="h h5">5</i><i class="h h6">6</i>
+            </div>
+            <div id="res"></div>
+          </section>
+
+          <section class="card">
+            <h2>Estatísticas</h2>
+            <div class="stats" id="stats"></div>
+            <div class="mu" style="margin-bottom: 4px">Dezenas mais apostadas</div>
+            <div class="top" id="top"></div>
+            <div id="rep" class="mu" style="margin-top: 10px"></div>
+          </section>
+
+          <section class="card">
+            <h2>Valores das apostas</h2>
+            <p class="mu" style="margin-top: 0">
+              Valor atual de cada tipo de jogo. O programa multiplica pela quantidade de jogos de
+              cada tipo e soma o total. Só o organizador altera estes valores.
+            </p>
+            <div class="row" style="margin-bottom: 10px">
+              <label class="ck"
+                >Jogo de 6 dezenas (R$)
+                <input id="base" inputmode="decimal" style="width: 90px" oninput="setBase(this.value)" /></label
+              ><button class="b" data-only="admin" onclick="autoPr()">
+                Calcular os demais automaticamente
+              </button>
+            </div>
+            <div id="prg" class="prg"></div>
+            <div id="cost" style="margin-top: 12px"></div>
+          </section>
+
+          <section class="card">
+            <h2>Participantes e jogos</h2>
+            <p class="mu" style="margin-top: 0" id="partsnote"></p>
+            <div class="row" id="addrow" style="margin-bottom: 10px">
+              <input
+                id="newn"
+                maxlength="60"
+                placeholder="Nome do novo participante"
+                style="flex: 1; min-width: 180px"
+              /><button class="b p" onclick="add()">Adicionar</button>
+            </div>
+            <div id="parts"></div>
+          </section>
+
+          <section class="card">
+            <h2>Histórico e backup</h2>
+            <p class="mu" style="margin-top: 0">
+              Baixe o histórico em arquivo (.json). Para restaurar, escolha o arquivo ou cole o texto
+              abaixo (só o organizador restaura).
+            </p>
+            <div class="row" style="margin-bottom: 8px">
+              <button class="b" onclick="baixarDia()">⬇ Baixar esta data</button>
+              <button class="b" onclick="baixarTudo()">⬇ Baixar todas as datas</button>
+            </div>
+            <div data-only="admin">
+              <textarea
+                id="bkt"
+                rows="4"
+                placeholder="Cole aqui o texto do backup para restaurar"
+              ></textarea>
+              <div class="row" style="margin-top: 8px">
+                <input
+                  id="bkfile"
+                  type="file"
+                  accept=".json,application/json"
+                  aria-label="Arquivo de backup"
+                  onchange="lerArquivo(this)"
+                />
+              </div>
+              <div class="row" style="margin-top: 8px">
+                <button class="b" onclick="bk()">Gerar backup em texto</button
+                ><button class="b" id="brs" onclick="arm('rs', this, rs, 'Restaurar do texto')">
+                  Restaurar do texto</button
+                ><button
+                  class="b"
+                  id="bimp"
+                  hidden
+                  onclick="arm('imp', this, importarLocal, 'Importar dados antigos deste navegador')"
+                >
+                  Importar dados antigos deste navegador</button
+                ><button class="b" id="bo" onclick="arm('o', this, orig, 'Zerar este bolão')">
+                  Zerar este bolão
+                </button>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
     </main>
+    <div id="toast" class="toast" role="status" hidden></div>
     <footer class="footer">
       Criado por
       <a
@@ -134,6 +235,6 @@
         >Helber Lima</a
       >
     </footer>
-    <script src="JS/app.js"></script>
+    <script type="module" src="JS/app.js"></script>
   </body>
 </html>
