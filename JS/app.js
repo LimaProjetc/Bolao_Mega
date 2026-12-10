@@ -81,6 +81,7 @@ let dayDirty = false;
 let pendingParts = false;
 let inflight = 0;
 let approved = false; // conta aprovada pelo organizador
+let profileName = ''; // nome do cadastro (usado nos jogos de quem não é organizador)
 let signupName = ''; // nome digitado no cadastro (o perfil ainda não chegou no onAuthStateChanged)
 let unsubProfile = null;
 let unsubUsers = null;
@@ -91,7 +92,6 @@ const partTimers = new Map(); // id -> timer de gravação (existe = edição lo
 const price = (N) => pn(S.pr && S.pr[N]);
 const byId = (id) => S.parts.find((p) => p.id === id);
 const canPart = (p) => !!user && (isAdmin || (p.uid === user.uid && S.aberto));
-const canAdd = () => !!user && (isAdmin || S.aberto);
 const inParts = () => !!(document.activeElement && document.activeElement.closest('#parts'));
 
 /* ---------- Firebase ---------- */
@@ -258,6 +258,7 @@ function applyParts(snap) {
   const same = next.length === S.parts.length && next.every((p, i) => p.id === S.parts[i].id);
   S.parts = next;
   renderResults();
+  renderJoin();
   if (inParts()) {
     if (!same) pendingParts = true; // não mexe na tela enquanto alguém digita
     S.parts.forEach((p) => meta(p.id));
@@ -345,13 +346,25 @@ function renderShell() {
 
   $('#conc').disabled = !isAdmin;
   $('#base').disabled = !isAdmin;
-  $('#addrow').hidden = !canAdd();
-  $('#partsnote').textContent = isAdmin
-    ? 'Como organizador, você edita os jogos de todos.'
-    : S.aberto
-      ? 'Você só consegue editar os jogos que você mesmo cadastrou.'
-      : 'Apostas encerradas: os jogos estão bloqueados para edição.';
+  renderJoin();
   $('#bimp').hidden = !(isAdmin && hasLocal());
+}
+const myPart = () => (user ? S.parts.find((p) => p.uid === user.uid) : null);
+const myName = () => profileName || (user && user.displayName) || '';
+/* Organizador: campo "jogos de outra pessoa". Demais: botão com o nome do cadastro. */
+function renderJoin() {
+  if (!user) return;
+  const mine = myPart();
+  $('#addrow').hidden = !isAdmin;
+  $('#joinrow').hidden = isAdmin || !S.aberto || !!mine;
+  $('#joinname').textContent = myName();
+  $('#partsnote').textContent = isAdmin
+    ? 'Como organizador, você edita os jogos de todos. Para lançar os jogos de outra pessoa, use o campo abaixo.'
+    : !S.aberto
+      ? 'Apostas encerradas: os jogos estão bloqueados para edição.'
+      : mine
+        ? 'Seus jogos estão no seu nome, marcado com "seu". Toque nele para digitar ou mudar os jogos. Os demais são só para consulta.'
+        : 'Toque em "Cadastrar meus jogos" para começar. O nome usado é o do seu cadastro e não pode ser alterado.';
 }
 function renderDay() {
   renderShell();
@@ -468,6 +481,7 @@ async function watchProfile(u) {
     ref,
     (snap) => {
       if (!user || user.uid !== u.uid) return;
+      profileName = snap.exists() ? String(snap.data().nome || '') : '';
       const ok = snap.exists() && snap.data().aprovado === true;
       if (ok && !approved) {
         approved = true;
@@ -730,7 +744,8 @@ function renderParts(openId) {
   $('#parts').innerHTML = S.parts
     .map((p) => {
       const dis = canPart(p) ? '' : ' disabled';
-      return `<details class="pe" data-id="${p.id}"${openSet.has(p.id) ? ' open' : ''}><summary><b id="s${p.id}">${esc(p.n) || '(sem nome)'}</b>${mine && p.uid === mine ? '<span class="own">seu</span>' : ''}<span class="mu" id="m${p.id}"></span></summary><div class="pb"><div class="row"><input${dis} maxlength="60" value="${esc(p.n)}" oninput="ed('${p.id}','n',this.value)" placeholder="Nome" style="flex:1;min-width:160px"><label class="ck"><input type="checkbox"${dis}${p.on ? ' checked' : ''} onchange="ed('${p.id}','on',this.checked)"> participa do bolão</label></div><textarea${dis} maxlength="5000" rows="${Math.max(3, parse(p.t).length + 1)}" oninput="ed('${p.id}','t',this.value)" placeholder="Um jogo por linha (6 a 20 dezenas), ex.: 05 13 22 24 39 51">${esc(p.t)}</textarea><div class="er" id="e${p.id}"></div><div><button class="b"${dis} onclick="arm('r${p.id}',this,()=>rm('${p.id}'),'Remover participante')">Remover participante</button></div></div></details>`;
+      const disN = isAdmin && canPart(p) ? '' : ' disabled title="O nome vem do cadastro da conta"';
+      return `<details class="pe" data-id="${p.id}"${openSet.has(p.id) ? ' open' : ''}><summary><b id="s${p.id}">${esc(p.n) || '(sem nome)'}</b>${mine && p.uid === mine ? '<span class="own">seu</span>' : ''}<span class="mu" id="m${p.id}"></span></summary><div class="pb"><div class="row"><input${disN} maxlength="60" value="${esc(p.n)}" oninput="ed('${p.id}','n',this.value)" placeholder="Nome" style="flex:1;min-width:160px"><label class="ck"><input type="checkbox"${dis}${p.on ? ' checked' : ''} onchange="ed('${p.id}','on',this.checked)"> participa do bolão</label></div><textarea${dis} maxlength="5000" rows="${Math.max(3, parse(p.t).length + 1)}" oninput="ed('${p.id}','t',this.value)" placeholder="Um jogo por linha (6 a 20 dezenas), ex.: 05 13 22 24 39 51">${esc(p.t)}</textarea><div class="er" id="e${p.id}"></div><div><button class="b"${dis} onclick="arm('r${p.id}',this,()=>rm('${p.id}'),'Remover participante')">Remover participante</button></div></div></details>`;
     })
     .join('');
   S.parts.forEach((p) => meta(p.id));
@@ -810,6 +825,7 @@ function clr() {
 function ed(id, f, v) {
   const p = byId(id);
   if (!p || !canPart(p)) return;
+  if (f === 'n' && !isAdmin) return;
   p[f] = v;
   if (f === 'n') $('#s' + id).textContent = v || '(sem nome)';
   touchPart(p);
@@ -817,7 +833,7 @@ function ed(id, f, v) {
   renderResults();
 }
 function add() {
-  if (!canAdd()) return;
+  if (!isAdmin) return;
   const el = $('#newn'),
     n = el.value.trim();
   if (!n) {
@@ -832,6 +848,21 @@ function add() {
   renderResults();
   writePart(p.id);
 }
+/* Participante comum: o documento tem o mesmo id da conta (um por pessoa em cada data) e o nome do cadastro */
+function join() {
+  if (!user || isAdmin || !S.aberto || myPart()) return;
+  const n = myName().trim();
+  if (!n) {
+    notify('Seu cadastro está sem nome. Fale com o organizador.', true);
+    return;
+  }
+  const p = { id: user.uid, n, on: true, t: '', uid: user.uid, ord: Date.now() };
+  S.parts.push(p);
+  renderParts(p.id);
+  renderResults();
+  renderJoin();
+  writePart(p.id);
+}
 function rm(id) {
   const p = byId(id);
   if (!p || !canPart(p)) return;
@@ -840,6 +871,7 @@ function rm(id) {
   S.parts = S.parts.filter((x) => x.id !== id);
   renderParts();
   renderResults();
+  renderJoin();
   track(deleteDoc(doc(partsCol(), id)));
 }
 
@@ -1045,7 +1077,7 @@ async function orig() {
 }
 
 expose({
-  arm, setConc, setBase, setPr, sd, rnd, clr, ed, add, rm, autoPr, renderResults,
+  arm, join, setConc, setBase, setPr, sd, rnd, clr, ed, add, rm, autoPr, renderResults,
   aprovarUsuario, baixarDia, baixarTudo, bk, rs, lerArquivo, importarLocal, orig,
 });
 
@@ -1080,6 +1112,7 @@ if (!configured) {
     user = u;
     isAdmin = false;
     approved = false;
+    profileName = '';
     usersList = [];
     lastPend = 0;
     if (!u) {
