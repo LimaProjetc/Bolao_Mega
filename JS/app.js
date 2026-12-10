@@ -428,6 +428,7 @@ async function submitAuth(ev) {
     return;
   }
   btn.disabled = true;
+  loginFresh = true;
   try {
     if (mode === 'login') {
       await signInWithEmailAndPassword(auth, email, pass);
@@ -440,6 +441,7 @@ async function submitAuth(ev) {
     $('#apass').value = '';
     showPass(false);
   } catch (e) {
+    loginFresh = false;
     $('#aerr').textContent = erroMsg(e);
   } finally {
     btn.disabled = false;
@@ -1081,6 +1083,90 @@ expose({
   aprovarUsuario, baixarDia, baixarTudo, bk, rs, lerArquivo, importarLocal, orig,
 });
 
+/* ---------- Saída automática por inatividade ----------
+   A hora da última atividade fica no localStorage (vale para todas as abas). Com o navegador
+   minimizado ou o celular bloqueado os relógios da página podem parar, então a conferência
+   também roda assim que a pessoa volta para a aba e quando a página é aberta de novo. */
+const INATIVIDADE_MIN = 15; // minutos sem mexer no site até sair sozinho
+const AVISO_SEG = 60; // o aviso com contagem aparece neste tempo antes de sair
+const IDLE_KEY = 'bolao_ultima_atividade';
+const LIMITE = INATIVIDADE_MIN * 60000;
+let lastAct = Date.now();
+let idleTick = null;
+let loginFresh = false;
+const readAct = () => {
+  try {
+    return Number(localStorage.getItem(IDLE_KEY)) || 0;
+  } catch (e) {
+    return 0;
+  }
+};
+const lastActivity = () => Math.max(lastAct, readAct());
+function markActivity(force) {
+  const now = Date.now();
+  if (!force) {
+    if (now - lastAct < 1000) return;
+    if (user && now - lastActivity() >= LIMITE) {
+      checkIdle(); // já passou do limite: o movimento ao voltar não "ressuscita" a sessão
+      return;
+    }
+  }
+  lastAct = now;
+  try {
+    localStorage.setItem(IDLE_KEY, String(now));
+  } catch (e) {}
+  hideIdleWarn();
+}
+function showIdleWarn(left) {
+  const box = $('#idlebox');
+  $('#idlesec').textContent = left;
+  if (box.hidden) {
+    box.hidden = false;
+    $('#idlebtn').focus();
+  }
+}
+function hideIdleWarn() {
+  const box = $('#idlebox');
+  if (box && !box.hidden) box.hidden = true;
+}
+function checkIdle() {
+  if (!user) return;
+  const idle = Date.now() - lastActivity();
+  if (idle >= LIMITE) {
+    sairPorInatividade();
+    return;
+  }
+  const left = Math.ceil((LIMITE - idle) / 1000);
+  if (left <= AVISO_SEG) showIdleWarn(left);
+  else hideIdleWarn();
+}
+function clearIdle() {
+  clearInterval(idleTick);
+  idleTick = null;
+  hideIdleWarn();
+}
+function startIdle() {
+  clearIdle();
+  idleTick = setInterval(checkIdle, 1000);
+}
+async function sairPorInatividade() {
+  clearIdle();
+  flushAll();
+  try {
+    localStorage.removeItem(IDLE_KEY);
+  } catch (e) {}
+  await signOut(auth);
+  $('#aerr').textContent = 'Você foi desconectado por inatividade. Entre novamente.';
+}
+['pointerdown', 'keydown', 'touchstart', 'wheel', 'scroll', 'input', 'mousemove'].forEach((ev) =>
+  window.addEventListener(ev, () => markActivity(false), { passive: true, capture: true })
+);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) checkIdle();
+});
+window.addEventListener('focus', checkIdle);
+window.addEventListener('pageshow', checkIdle);
+
 /* ---------- Início ---------- */
 $('#datesel').addEventListener('change', (e) => trocarData(e.target.value));
 $('#datelist').addEventListener('change', (e) => {
@@ -1100,8 +1186,13 @@ if (!configured) {
   $('#aforgot').addEventListener('click', forgot);
   $('#apeek').addEventListener('click', () => showPass($('#apass').type === 'password'));
   showPass(false);
+  $('#idlebtn').addEventListener('click', () => markActivity(true));
   $('#logout').addEventListener('click', async () => {
     flushAll();
+    clearIdle();
+    try {
+      localStorage.removeItem(IDLE_KEY);
+    } catch (e) {}
     await signOut(auth);
   });
   onAuthStateChanged(auth, async (u) => {
@@ -1116,11 +1207,22 @@ if (!configured) {
     usersList = [];
     lastPend = 0;
     if (!u) {
+      clearIdle();
       S = blank();
       dates = [];
       renderAll();
       return;
     }
+    if (loginFresh) {
+      loginFresh = false;
+      markActivity(true);
+    } else if (!readAct()) {
+      markActivity(true);
+    } else if (Date.now() - readAct() >= LIMITE) {
+      await sairPorInatividade(); // sessão antiga que o navegador guardou: não deixa entrar direto
+      return;
+    }
+    startIdle();
     const admin = await checkAdmin(u.uid);
     if (!user || user.uid !== u.uid) return;
     isAdmin = admin;

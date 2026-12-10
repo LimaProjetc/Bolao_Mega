@@ -533,3 +533,33 @@ select:disabled {
   min-width: 180px;
   overflow-wrap: anywhere;
 }
+
+/* ---------- Aviso de inatividade ---------- */
+.idle {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.55);
+}
+.idle-card {
+  width: min(92vw, 380px);
+  padding: 22px;
+  border-radius: 14px;
+  background: var(--card);
+  color: var(--tx);
+  border-top: 4px solid var(--ac);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+}
+.idle-card h2 {
+  margin: 0 0 8px;
+  font-size: 1.2rem;
+}
+.idle-card p {
+  margin: 0 0 16px;
+}
+.idle-card .b {
+  width: 100%;
+}
